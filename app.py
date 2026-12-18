@@ -6,7 +6,7 @@ st.set_page_config(page_title="50 Tweet Gösterici", layout="wide")
 st.title("50 Tweet Gösterici")
 
 DEFAULT_TXT = Path("tweetler.txt")
-BATCH_SIZE = 50
+BATCH_SIZE = 20
 
 
 def load_tweets(uploaded_file) -> list[str]:
