@@ -23,6 +23,9 @@ TEXT_Y = 590
 LINE_HEIGHT = 83
 DARK_TEXT = (45, 49, 52)
 LIGHT_TEXT = (245, 245, 245)
+DEFAULT_BLUE_BG = (26, 35, 43)
+
+BG_OPTIONS = ["Beyaz", "Mavi", "Siyah"]
 
 
 def load_tweets(uploaded_file) -> list[str]:
@@ -52,26 +55,35 @@ def wrap_dynamic(text: str, font: ImageFont.ImageFont, max_w: int) -> list[str]:
     return lines or [text]
 
 
-def detect_text_color(img: Image.Image, x: int = TEXT_X, y: int = TEXT_Y) -> tuple[int, int, int]:
-    box = (
-        max(0, x),
-        max(0, y),
-        min(img.width, x + 500),
-        min(img.height, y + 320),
-    )
-    sample = img.crop(box).convert("L")
-    hist = sample.histogram()
-    total = sum(hist) or 1
-    avg_luma = sum(i * c for i, c in enumerate(hist)) / total
-    return LIGHT_TEXT if avg_luma < 128 else DARK_TEXT
+def sample_template_blue_bg(rgb_img: Image.Image) -> tuple[int, int, int]:
+    w, h = rgb_img.size
+    samples = []
+    coords = [
+        (2, 2),
+        (w - 3, 2),
+        (2, h - 3),
+        (w - 3, h - 3),
+        (w // 2, h - 3),
+    ]
+    for sx, sy in coords:
+        if 0 <= sx < w and 0 <= sy < h:
+            px = rgb_img.getpixel((sx, sy))
+            if isinstance(px, tuple) and len(px) >= 3:
+                samples.append(px[:3])
+    if not samples:
+        return DEFAULT_BLUE_BG
+    r = sum(p[0] for p in samples) // len(samples)
+    g = sum(p[1] for p in samples) // len(samples)
+    b = sum(p[2] for p in samples) // len(samples)
+    # Çok açık/beyaz kenar gelirse varsayılan koyu mavi tona düş
+    if (r + g + b) / 3 > 170:
+        return DEFAULT_BLUE_BG
+    return (r, g, b)
 
 
-def transform_template_image(photo_bytes: bytes, text_theme: str = "Otomatik") -> tuple[Image.Image, bytes]:
+def transform_template_image(photo_bytes: bytes, bg_theme: str = "Beyaz") -> tuple[Image.Image, bytes]:
     raw = Image.open(io.BytesIO(photo_bytes))
     icc = raw.info.get("icc_profile")
-
-    bg_color = (0, 0, 0) if text_theme == "Beyaz Yazı" else (255, 255, 255)
-    background = Image.new("RGB", (TARGET_W, TARGET_H), bg_color)
 
     img = raw.convert("RGB") if raw.mode != "RGB" else raw.copy()
     orig_w, orig_h = img.size
@@ -86,6 +98,15 @@ def transform_template_image(photo_bytes: bytes, text_theme: str = "Otomatik") -
     right = new_w - 1 if new_w > 4 else new_w
     bottom = new_h - 4 if new_h > 8 else new_h
     img_resized = img_resized.crop((left, top, right, bottom))
+
+    if bg_theme == "Siyah":
+        bg_color = (0, 0, 0)
+    elif bg_theme == "Mavi":
+        bg_color = sample_template_blue_bg(img_resized)
+    else:
+        bg_color = (255, 255, 255)
+
+    background = Image.new("RGB", (TARGET_W, TARGET_H), bg_color)
 
     new_w, new_h = img_resized.size
     offset = ((TARGET_W - new_w) // 2, (TARGET_H - new_h) // 2)
@@ -111,19 +132,14 @@ def transform_template_image(photo_bytes: bytes, text_theme: str = "Otomatik") -
     return prepared_img, jpg_bytes
 
 
-def generate_tweet_jpg(tweet_text: str, base_template: Image.Image, text_theme: str = "Otomatik") -> bytes:
+def generate_tweet_jpg(tweet_text: str, base_template: Image.Image, bg_theme: str = "Beyaz") -> bytes:
     img = base_template.copy()
     w, _ = img.size
     max_text_width = int(w * 0.85)
     font = ImageFont.truetype(str(FONT_PATH), 57) if FONT_PATH.exists() else ImageFont.load_default()
     lines = wrap_dynamic(tweet_text, font, max_text_width)
 
-    if text_theme == "Beyaz Yazı":
-        text_color = LIGHT_TEXT
-    elif text_theme == "Siyah Yazı":
-        text_color = DARK_TEXT
-    else:
-        text_color = detect_text_color(img, TEXT_X, TEXT_Y)
+    text_color = DARK_TEXT if bg_theme == "Beyaz" else LIGHT_TEXT
 
     draw = ImageDraw.Draw(img)
     x, y = TEXT_X, TEXT_Y
@@ -153,7 +169,7 @@ st.session_state.setdefault("raw_template_bytes", None)
 st.session_state.setdefault("custom_template_bytes", None)
 st.session_state.setdefault("custom_template_size", None)
 st.session_state.setdefault("generated_images", [])
-st.session_state.setdefault("text_theme", "Otomatik")
+st.session_state.setdefault("bg_theme", "Beyaz")
 
 with st.sidebar:
     uploaded = st.file_uploader("İsteğe bağlı başka tweetler.txt yükle", type=["txt"])
@@ -168,7 +184,7 @@ with st.sidebar:
         st.session_state.custom_template_bytes = None
         st.session_state.custom_template_size = None
         st.session_state.generated_images = []
-        st.session_state.text_theme = "Otomatik"
+        st.session_state.bg_theme = "Beyaz"
         st.rerun()
 
 tweets = load_tweets(uploaded)
@@ -227,17 +243,17 @@ if remaining_generates <= 0:
 
 if st.session_state.show_upload:
     st.caption("Küçük profil başlığı veya görsel yükle; otomatik 1024×1280 tuvale ortalanıp kırpılır.")
-    text_theme = st.radio(
-        "Yazı rengi",
-        ["Otomatik", "Siyah Yazı", "Beyaz Yazı"],
+    bg_theme = st.radio(
+        "Arka plan rengi",
+        BG_OPTIONS,
         horizontal=True,
-        key="text_theme",
+        key="bg_theme",
     )
     tpl_file = st.file_uploader("Şablon görseli seç", type=["jpg", "jpeg", "png"], key="tpl_uploader")
     if tpl_file is not None:
         raw_bytes = tpl_file.getvalue()
         orig_size = Image.open(io.BytesIO(raw_bytes)).size
-        _, transformed_bytes = transform_template_image(raw_bytes, text_theme=text_theme)
+        _, transformed_bytes = transform_template_image(raw_bytes, bg_theme=bg_theme)
         st.session_state.raw_template_bytes = raw_bytes
         st.session_state.custom_template_bytes = transformed_bytes
         st.session_state.custom_template_size = orig_size
@@ -245,7 +261,7 @@ if st.session_state.show_upload:
         orig_size = st.session_state.custom_template_size or TARGET_SIZE
         _, transformed_bytes = transform_template_image(
             st.session_state.raw_template_bytes,
-            text_theme=text_theme,
+            bg_theme=bg_theme,
         )
         st.session_state.custom_template_bytes = transformed_bytes
 
@@ -253,7 +269,7 @@ if st.session_state.show_upload:
         orig_size = st.session_state.custom_template_size or TARGET_SIZE
         st.image(
             st.session_state.custom_template_bytes,
-            caption=f"Hazırlanan şablon ({orig_size[0]}×{orig_size[1]} → 1024×1280 · {text_theme})",
+            caption=f"Hazırlanan şablon ({orig_size[0]}×{orig_size[1]} → 1024×1280 · {bg_theme})",
             width=300,
         )
 
@@ -267,13 +283,13 @@ if generate_clicked:
     elif st.session_state.custom_template_bytes is None:
         st.warning("Önce **Şablon Yükle** tuşundan şablon yükle.")
     else:
-        theme = st.session_state.text_theme
+        theme = st.session_state.bg_theme
         base_template = Image.open(io.BytesIO(st.session_state.custom_template_bytes)).convert("RGB")
         picked = batch[:IMAGE_PICK_COUNT]
         rendered = []
         run_no = st.session_state.generate_counter + 1
         for idx, tweet_text in enumerate(picked, start=1):
-            jpg_bytes = generate_tweet_jpg(tweet_text, base_template, text_theme=theme)
+            jpg_bytes = generate_tweet_jpg(tweet_text, base_template, bg_theme=theme)
             rendered.append((f"uret_{run_no}_tweet_{idx}.jpg", jpg_bytes, tweet_text))
         st.session_state.generated_images = rendered
         st.session_state.generate_counter += 1
