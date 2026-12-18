@@ -5,14 +5,15 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 import streamlit as st
 
-st.set_page_config(page_title="20 Tweet Gösterici", layout="wide")
-st.title("20 Tweet Gösterici")
+st.set_page_config(page_title="3 Tweet Gösterici", layout="wide")
+st.title("3 Tweet Gösterici")
 st.info("5 çevirme hakkın var. Fazlası için wpden yaz bana.")
 
 DEFAULT_TXT = Path("tweetler.txt")
 FONT_PATH = Path("sfu7.ttf")
-BATCH_SIZE = 20
+BATCH_SIZE = 3
 MAX_SPINS = 5
+MAX_GENERATES = 3
 IMAGE_PICK_COUNT = 3
 TARGET_W, TARGET_H = 1024, 1280
 TARGET_SIZE = (TARGET_W, TARGET_H)
@@ -59,7 +60,6 @@ def transform_template_image(photo_bytes: bytes) -> tuple[Image.Image, bytes]:
 
     img_resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
-    # Alt sınır çizgisini ve kenar kalıntılarını güvenli sınırlarla kırp
     left = 1 if new_w > 4 else 0
     top = 1 if new_h > 8 else 0
     right = new_w - 1 if new_w > 4 else new_w
@@ -120,6 +120,7 @@ def build_zip(images: list[tuple[str, bytes]]) -> bytes:
 st.session_state.setdefault("used_tweets", set())
 st.session_state.setdefault("current_batch", [])
 st.session_state.setdefault("batch_counter", 0)
+st.session_state.setdefault("generate_counter", 0)
 st.session_state.setdefault("show_upload", False)
 st.session_state.setdefault("custom_template_bytes", None)
 st.session_state.setdefault("custom_template_size", None)
@@ -132,6 +133,7 @@ with st.sidebar:
         st.session_state.used_tweets.clear()
         st.session_state.current_batch = []
         st.session_state.batch_counter = 0
+        st.session_state.generate_counter = 0
         st.session_state.show_upload = False
         st.session_state.custom_template_bytes = None
         st.session_state.custom_template_size = None
@@ -143,18 +145,20 @@ if not tweets:
     st.warning("`tweetler.txt` bulunamadı veya boş.")
     st.stop()
 
-remaining = max(0, MAX_SPINS - st.session_state.batch_counter)
+remaining_spins = max(0, MAX_SPINS - st.session_state.batch_counter)
+remaining_generates = max(0, MAX_GENERATES - st.session_state.generate_counter)
 
-col_a, col_b, col_c = st.columns(3)
+col_a, col_b, col_c, col_d = st.columns(4)
 col_a.metric("Toplam Satır", len(tweets))
-col_b.metric("Kalan Çevirme Hakkı", remaining)
-col_c.metric("Tur Sayısı", st.session_state.batch_counter)
+col_b.metric("Kalan Çevirme", remaining_spins)
+col_c.metric("Kalan Üretme", remaining_generates)
+col_d.metric("Tur Sayısı", st.session_state.batch_counter)
 
 btn_col1, btn_col2, btn_col3 = st.columns([1, 1, 1])
 
 with btn_col1:
-    if remaining > 0:
-        if st.button("20 Tweet Göster", type="primary", use_container_width=True):
+    if remaining_spins > 0:
+        if st.button("3 Tweet Göster", type="primary", use_container_width=True):
             if avoid_repeats:
                 available = [t for t in tweets if t not in st.session_state.used_tweets]
                 if not available:
@@ -172,7 +176,7 @@ with btn_col1:
                 st.session_state.used_tweets.update(batch)
             st.rerun()
     else:
-        st.button("20 Tweet Göster", type="primary", disabled=True, use_container_width=True)
+        st.button("3 Tweet Göster", type="primary", disabled=True, use_container_width=True)
         st.warning("5 çevirme hakkın doldu. Fazlası için wpden yaz bana.")
 
 with btn_col2:
@@ -180,7 +184,15 @@ with btn_col2:
         st.session_state.show_upload = True
 
 with btn_col3:
-    generate_clicked = st.button("Üret", type="primary", use_container_width=True)
+    generate_clicked = st.button(
+        "Üret",
+        type="primary",
+        disabled=(remaining_generates <= 0),
+        use_container_width=True,
+    )
+
+if remaining_generates <= 0:
+    st.warning("3 üretme hakkın doldu. Fazlası için wpden yaz bana.")
 
 if st.session_state.show_upload:
     st.caption("Küçük profil başlığı veya görsel yükle; otomatik 1024×1280 beyaz tuvale ortalanıp kırpılır.")
@@ -196,27 +208,32 @@ if st.session_state.show_upload:
 batch = st.session_state.current_batch
 
 if generate_clicked:
-    if not batch:
-        st.warning("Önce **20 Tweet Göster** ile tweet çek.")
+    if remaining_generates <= 0:
+        st.warning("3 üretme hakkın doldu. Fazlası için wpden yaz bana.")
+    elif not batch:
+        st.warning("Önce **3 Tweet Göster** ile tweet çek.")
     elif st.session_state.custom_template_bytes is None:
         st.warning("Önce **Şablon Yükle** tuşundan şablon yükle.")
     else:
         base_template = Image.open(io.BytesIO(st.session_state.custom_template_bytes)).convert("RGB")
-        picked = random.sample(batch, k=min(IMAGE_PICK_COUNT, len(batch)))
+        picked = batch[:IMAGE_PICK_COUNT]
         rendered = []
+        run_no = st.session_state.generate_counter + 1
         for idx, tweet_text in enumerate(picked, start=1):
             jpg_bytes = generate_tweet_jpg(tweet_text, base_template)
-            rendered.append((f"tweet_{idx}.jpg", jpg_bytes, tweet_text))
+            rendered.append((f"uret_{run_no}_tweet_{idx}.jpg", jpg_bytes, tweet_text))
         st.session_state.generated_images = rendered
+        st.session_state.generate_counter += 1
+        st.rerun()
 
 if st.session_state.generated_images:
     st.divider()
-    st.subheader("Hazırlanan 3 JPG")
+    st.subheader(f"Hazırlanan {len(st.session_state.generated_images)} JPG")
     zip_bytes = build_zip([(name, data) for name, data, _ in st.session_state.generated_images])
     st.download_button(
         "3 JPG'yi ZIP Olarak İndir",
         data=zip_bytes,
-        file_name="tweet_3lu.zip",
+        file_name=f"tweet_3lu_{st.session_state.generate_counter}.zip",
         mime="application/zip",
     )
     cols = st.columns(3)
@@ -228,16 +245,16 @@ if st.session_state.generated_images:
                 data=jpg_bytes,
                 file_name=filename,
                 mime="image/jpeg",
-                key=f"dl_{filename}",
+                key=f"dl_{st.session_state.generate_counter}_{filename}",
             )
 
 if batch:
     st.divider()
     st.subheader(f"Gösterilen Tweetler ({len(batch)} adet)")
     st.download_button(
-        "Bu 20 Tweeti .txt Olarak İndir",
+        "Bu 3 Tweeti .txt Olarak İndir",
         data="\n".join(batch).encode("utf-8"),
-        file_name="20_tweet.txt",
+        file_name="3_tweet.txt",
         mime="text/plain",
     )
     for i, tweet in enumerate(batch, start=1):
