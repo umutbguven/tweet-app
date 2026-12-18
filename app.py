@@ -6,6 +6,11 @@ from PIL import Image, ImageDraw, ImageFont
 import streamlit as st
 
 st.set_page_config(page_title="3 Tweet Gösterici", layout="wide")
+
+# --- GEÇİCİ KAPATMA (BAKIM MODU) ---
+st.warning("Uygulama şu an geçici olarak kapalı. Birazdan tekrar dene.")
+st.stop()
+
 st.title("3 Tweet Gösterici")
 st.info("5 çevirme hakkın var. Fazlası için wpden yaz bana.")
 
@@ -75,7 +80,6 @@ def sample_template_blue_bg(rgb_img: Image.Image) -> tuple[int, int, int]:
     r = sum(p[0] for p in samples) // len(samples)
     g = sum(p[1] for p in samples) // len(samples)
     b = sum(p[2] for p in samples) // len(samples)
-    # Çok açık/beyaz kenar gelirse varsayılan koyu mavi tona düş
     if (r + g + b) / 3 > 170:
         return DEFAULT_BLUE_BG
     return (r, g, b)
