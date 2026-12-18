@@ -14,7 +14,8 @@ FONT_PATH = Path("sfu7.ttf")
 BATCH_SIZE = 20
 MAX_SPINS = 5
 IMAGE_PICK_COUNT = 3
-TARGET_SIZE = (1024, 1280)
+TARGET_W, TARGET_H = 1024, 1280
+TARGET_SIZE = (TARGET_W, TARGET_H)
 
 
 def load_tweets(uploaded_file) -> list[str]:
@@ -44,11 +45,49 @@ def wrap_dynamic(text: str, font: ImageFont.ImageFont, max_w: int) -> list[str]:
     return lines or [text]
 
 
-def prepare_template(template_file) -> Image.Image:
-    img = Image.open(template_file).convert("RGB")
-    if img.size != TARGET_SIZE:
-        img = img.resize(TARGET_SIZE, Image.Resampling.LANCZOS)
-    return img
+def transform_template_image(photo_bytes: bytes) -> tuple[Image.Image, bytes]:
+    raw = Image.open(io.BytesIO(photo_bytes))
+    icc = raw.info.get("icc_profile")
+
+    background = Image.new("RGB", (TARGET_W, TARGET_H), (255, 255, 255))
+
+    img = raw.convert("RGB") if raw.mode != "RGB" else raw.copy()
+    orig_w, orig_h = img.size
+    ratio = min(TARGET_W / max(1, orig_w), TARGET_H / max(1, orig_h))
+    new_w = max(1, int(orig_w * ratio))
+    new_h = max(1, int(orig_h * ratio))
+
+    img_resized = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+    # Alt sınır çizgisini ve kenar kalıntılarını güvenli sınırlarla kırp
+    left = 1 if new_w > 4 else 0
+    top = 1 if new_h > 8 else 0
+    right = new_w - 1 if new_w > 4 else new_w
+    bottom = new_h - 4 if new_h > 8 else new_h
+    img_resized = img_resized.crop((left, top, right, bottom))
+
+    new_w, new_h = img_resized.size
+    offset = ((TARGET_W - new_w) // 2, (TARGET_H - new_h) // 2)
+    background.paste(img_resized, offset)
+
+    out_io = io.BytesIO()
+    save_kwargs = {
+        "format": "JPEG",
+        "quality": 100,
+        "subsampling": 0,
+    }
+    if isinstance(icc, (bytes, bytearray)) and len(icc) > 0:
+        save_kwargs["icc_profile"] = bytes(icc)
+
+    try:
+        background.save(out_io, **save_kwargs)
+    except Exception:
+        out_io = io.BytesIO()
+        background.save(out_io, format="JPEG", quality=100, subsampling=0)
+
+    jpg_bytes = out_io.getvalue()
+    prepared_img = Image.open(io.BytesIO(jpg_bytes)).convert("RGB")
+    return prepared_img, jpg_bytes
 
 
 def generate_tweet_jpg(tweet_text: str, base_template: Image.Image) -> bytes:
@@ -66,7 +105,7 @@ def generate_tweet_jpg(tweet_text: str, base_template: Image.Image) -> bytes:
         y += 83
 
     out = io.BytesIO()
-    img.save(out, format="JPEG", quality=95, subsampling=0)
+    img.save(out, format="JPEG", quality=100, subsampling=0)
     return out.getvalue()
 
 
@@ -144,20 +183,15 @@ with btn_col3:
     generate_clicked = st.button("Üret", type="primary", use_container_width=True)
 
 if st.session_state.show_upload:
-    st.caption("Önerilen şablon boyutu: 1024×1280 (JPG/PNG)")
-    tpl_file = st.file_uploader("1024×1280 şablon seç", type=["jpg", "jpeg", "png"], key="tpl_uploader")
+    st.caption("Küçük profil başlığı veya görsel yükle; otomatik 1024×1280 beyaz tuvale ortalanıp kırpılır.")
+    tpl_file = st.file_uploader("Şablon görseli seç", type=["jpg", "jpeg", "png"], key="tpl_uploader")
     if tpl_file is not None:
-        raw_img = Image.open(tpl_file).convert("RGB")
-        orig_size = raw_img.size
-        resized_img = raw_img.resize(TARGET_SIZE, Image.Resampling.LANCZOS) if orig_size != TARGET_SIZE else raw_img
-        buf = io.BytesIO()
-        resized_img.save(buf, format="JPEG", quality=95, subsampling=0)
-        st.session_state.custom_template_bytes = buf.getvalue()
+        raw_bytes = tpl_file.getvalue()
+        orig_size = Image.open(io.BytesIO(raw_bytes)).size
+        _, transformed_bytes = transform_template_image(raw_bytes)
+        st.session_state.custom_template_bytes = transformed_bytes
         st.session_state.custom_template_size = orig_size
-        if orig_size != TARGET_SIZE:
-            st.info(f"Yüklenen şablon {orig_size[0]}×{orig_size[1]} idi, 1024×1280'e uyarlandı.")
-        else:
-            st.success("1024×1280 şablon hazır.")
+        st.image(transformed_bytes, caption=f"Hazırlanan şablon ({orig_size[0]}×{orig_size[1]} → 1024×1280)", width=300)
 
 batch = st.session_state.current_batch
 
@@ -165,7 +199,7 @@ if generate_clicked:
     if not batch:
         st.warning("Önce **20 Tweet Göster** ile tweet çek.")
     elif st.session_state.custom_template_bytes is None:
-        st.warning("Önce **Şablon Yükle** tuşundan 1024×1280 şablon yükle.")
+        st.warning("Önce **Şablon Yükle** tuşundan şablon yükle.")
     else:
         base_template = Image.open(io.BytesIO(st.session_state.custom_template_bytes)).convert("RGB")
         picked = random.sample(batch, k=min(IMAGE_PICK_COUNT, len(batch)))
