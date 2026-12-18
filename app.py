@@ -14,12 +14,7 @@ FONT_PATH = Path("sfu7.ttf")
 BATCH_SIZE = 20
 MAX_SPINS = 5
 IMAGE_PICK_COUNT = 3
-
-TEMPLATES = {
-    "1Yeniask": Path("1yeniask.jpg"),
-    "1yenitwit": Path("1yenitwit.jpg"),
-    "Rastblr": Path("rastblr.jpg"),
-}
+TARGET_SIZE = (1024, 1280)
 
 
 def load_tweets(uploaded_file) -> list[str]:
@@ -49,8 +44,15 @@ def wrap_dynamic(text: str, font: ImageFont.ImageFont, max_w: int) -> list[str]:
     return lines or [text]
 
 
-def generate_tweet_jpg(tweet_text: str, template_path: Path) -> bytes:
-    img = Image.open(template_path).convert("RGB")
+def prepare_template(template_file) -> Image.Image:
+    img = Image.open(template_file).convert("RGB")
+    if img.size != TARGET_SIZE:
+        img = img.resize(TARGET_SIZE, Image.Resampling.LANCZOS)
+    return img
+
+
+def generate_tweet_jpg(tweet_text: str, base_template: Image.Image) -> bytes:
+    img = base_template.copy()
     w, _ = img.size
     max_text_width = int(w * 0.85)
     font = ImageFont.truetype(str(FONT_PATH), 57) if FONT_PATH.exists() else ImageFont.load_default()
@@ -79,7 +81,9 @@ def build_zip(images: list[tuple[str, bytes]]) -> bytes:
 st.session_state.setdefault("used_tweets", set())
 st.session_state.setdefault("current_batch", [])
 st.session_state.setdefault("batch_counter", 0)
-st.session_state.setdefault("show_creator", False)
+st.session_state.setdefault("show_upload", False)
+st.session_state.setdefault("custom_template_bytes", None)
+st.session_state.setdefault("custom_template_size", None)
 st.session_state.setdefault("generated_images", [])
 
 with st.sidebar:
@@ -89,7 +93,9 @@ with st.sidebar:
         st.session_state.used_tweets.clear()
         st.session_state.current_batch = []
         st.session_state.batch_counter = 0
-        st.session_state.show_creator = False
+        st.session_state.show_upload = False
+        st.session_state.custom_template_bytes = None
+        st.session_state.custom_template_size = None
         st.session_state.generated_images = []
         st.rerun()
 
@@ -105,7 +111,7 @@ col_a.metric("Toplam Satır", len(tweets))
 col_b.metric("Kalan Çevirme Hakkı", remaining)
 col_c.metric("Tur Sayısı", st.session_state.batch_counter)
 
-btn_col1, btn_col2 = st.columns([1, 1])
+btn_col1, btn_col2, btn_col3 = st.columns([1, 1, 1])
 
 with btn_col1:
     if remaining > 0:
@@ -131,48 +137,67 @@ with btn_col1:
         st.warning("5 çevirme hakkın doldu. Fazlası için wpden yaz bana.")
 
 with btn_col2:
-    if st.button("Tweet Oluşturucu", use_container_width=True):
-        st.session_state.show_creator = True
+    if st.button("Şablon Yükle", use_container_width=True):
+        st.session_state.show_upload = True
+
+with btn_col3:
+    generate_clicked = st.button("Üret", type="primary", use_container_width=True)
+
+if st.session_state.show_upload:
+    st.caption("Önerilen şablon boyutu: 1024×1280 (JPG/PNG)")
+    tpl_file = st.file_uploader("1024×1280 şablon seç", type=["jpg", "jpeg", "png"], key="tpl_uploader")
+    if tpl_file is not None:
+        raw_img = Image.open(tpl_file).convert("RGB")
+        orig_size = raw_img.size
+        resized_img = raw_img.resize(TARGET_SIZE, Image.Resampling.LANCZOS) if orig_size != TARGET_SIZE else raw_img
+        buf = io.BytesIO()
+        resized_img.save(buf, format="JPEG", quality=95, subsampling=0)
+        st.session_state.custom_template_bytes = buf.getvalue()
+        st.session_state.custom_template_size = orig_size
+        if orig_size != TARGET_SIZE:
+            st.info(f"Yüklenen şablon {orig_size[0]}×{orig_size[1]} idi, 1024×1280'e uyarlandı.")
+        else:
+            st.success("1024×1280 şablon hazır.")
 
 batch = st.session_state.current_batch
-if batch:
-    if st.session_state.show_creator:
-        st.divider()
-        st.subheader("Tweet Oluşturucu")
-        selected_label = st.selectbox("Şablon seç", list(TEMPLATES.keys()))
-        selected_path = TEMPLATES[selected_label]
 
-        if st.button("Seçilen Şablonla 3 JPG Hazırla", type="primary"):
-            if not selected_path.exists():
-                st.error(f"Şablon bulunamadı: {selected_path}")
-            else:
-                picked = random.sample(batch, k=min(IMAGE_PICK_COUNT, len(batch)))
-                rendered = []
-                for idx, tweet_text in enumerate(picked, start=1):
-                    jpg_bytes = generate_tweet_jpg(tweet_text, selected_path)
-                    rendered.append((f"tweet_{idx}.jpg", jpg_bytes, tweet_text))
-                st.session_state.generated_images = rendered
+if generate_clicked:
+    if not batch:
+        st.warning("Önce **20 Tweet Göster** ile tweet çek.")
+    elif st.session_state.custom_template_bytes is None:
+        st.warning("Önce **Şablon Yükle** tuşundan 1024×1280 şablon yükle.")
+    else:
+        base_template = Image.open(io.BytesIO(st.session_state.custom_template_bytes)).convert("RGB")
+        picked = random.sample(batch, k=min(IMAGE_PICK_COUNT, len(batch)))
+        rendered = []
+        for idx, tweet_text in enumerate(picked, start=1):
+            jpg_bytes = generate_tweet_jpg(tweet_text, base_template)
+            rendered.append((f"tweet_{idx}.jpg", jpg_bytes, tweet_text))
+        st.session_state.generated_images = rendered
 
-        if st.session_state.generated_images:
-            zip_bytes = build_zip([(name, data) for name, data, _ in st.session_state.generated_images])
+if st.session_state.generated_images:
+    st.divider()
+    st.subheader("Hazırlanan 3 JPG")
+    zip_bytes = build_zip([(name, data) for name, data, _ in st.session_state.generated_images])
+    st.download_button(
+        "3 JPG'yi ZIP Olarak İndir",
+        data=zip_bytes,
+        file_name="tweet_3lu.zip",
+        mime="application/zip",
+    )
+    cols = st.columns(3)
+    for i, (filename, jpg_bytes, tweet_text) in enumerate(st.session_state.generated_images):
+        with cols[i % 3]:
+            st.image(jpg_bytes, caption=tweet_text[:55], use_container_width=True)
             st.download_button(
-                "3 JPG'yi ZIP Olarak İndir",
-                data=zip_bytes,
-                file_name="tweet_3lu.zip",
-                mime="application/zip",
+                f"{filename} İndir",
+                data=jpg_bytes,
+                file_name=filename,
+                mime="image/jpeg",
+                key=f"dl_{filename}",
             )
-            cols = st.columns(3)
-            for i, (filename, jpg_bytes, tweet_text) in enumerate(st.session_state.generated_images):
-                with cols[i % 3]:
-                    st.image(jpg_bytes, caption=tweet_text[:55], use_container_width=True)
-                    st.download_button(
-                        f"{filename} İndir",
-                        data=jpg_bytes,
-                        file_name=filename,
-                        mime="image/jpeg",
-                        key=f"dl_{filename}",
-                    )
 
+if batch:
     st.divider()
     st.subheader(f"Gösterilen Tweetler ({len(batch)} adet)")
     st.download_button(
